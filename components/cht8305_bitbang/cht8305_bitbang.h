@@ -26,17 +26,22 @@ class CHT8305BitbangComponent : public PollingComponent {
     scl_high();
     delayMicroseconds(100);
 
-    uint8_t data[2] = {0};
-    if (read_register_(0xFE, data, 2)) {
-      uint16_t id = (data[0] << 8) | data[1];
-      ESP_LOGI(TAG, "CHT8305 found! Manufacturer ID: 0x%04X", id);
-    } else {
-      ESP_LOGE(TAG, "CHT8305 not found on P%d/P%d!", sda_pin_, scl_pin_);
-      this->mark_failed();
+    // A probe that fails at boot must not mark the component failed: that stops every update()
+    // until the next reboot, so a sensor that is slow to power up would stay silent for good.
+    if (!probe_()) {
+      ESP_LOGW(TAG, "CHT8305 not found on P%d/P%d, probing again on each update", sda_pin_, scl_pin_);
+      this->status_set_warning();
     }
   }
 
   void update() override {
+    if (!found_) {
+      if (!probe_())
+        return;
+
+      this->status_clear_warning();
+    }
+
     if (!write_register_(0x00)) {
       ESP_LOGW(TAG, "Failed to trigger measurement");
       return;
@@ -82,6 +87,17 @@ class CHT8305BitbangComponent : public PollingComponent {
   uint8_t scl_pin_;
   sensor::Sensor *temperature_sensor_{nullptr};
   sensor::Sensor *humidity_sensor_{nullptr};
+  bool found_{false};
+
+  bool probe_() {
+    uint8_t data[2] = {0};
+    if (!read_register_(0xFE, data, 2))
+      return false;
+
+    ESP_LOGI(TAG, "CHT8305 found, manufacturer ID 0x%04X", (data[0] << 8) | data[1]);
+    found_ = true;
+    return true;
+  }
 
   static const uint8_t ADDR = 0x40;
   static const int DLY = 5;
